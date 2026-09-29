@@ -18,6 +18,8 @@
 #include <wctype.h>
 #include <ctype.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 
 #define COLOR_WOOD_BRIGHT COLOR_PAIR(4)
 #define COLOR_WOOD_DARK COLOR_PAIR(2)
@@ -884,7 +886,16 @@ void setBaseGeometry(struct config *conf) {
 
 void init(struct config *conf, struct ncursesObjects *objects, int resizing) {
 	if (resizing) {
-		resizeterm(0, 0);
+		struct winsize terminalSize;
+		if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &terminalSize) == 0 &&
+				terminalSize.ws_row > 0 && terminalSize.ws_col > 0) {
+			int currentRows, currentColumns;
+			getmaxyx(stdscr, currentRows, currentColumns);
+			if (currentRows != terminalSize.ws_row || currentColumns != terminalSize.ws_col)
+				resizeterm(terminalSize.ws_row, terminalSize.ws_col);
+		} else {
+			resizeterm(0, 0);
+		}
 		erase();
 	} else {
 		savetty();	// save terminal settings
@@ -1467,19 +1478,19 @@ int main(int argc, char* argv[]) {
 
 		printstdscr();
 	} else {
-		// Static mode waits for any key, but preserves the tree across resize.
-		nodelay(objects.treeWin, FALSE);
-		keypad(objects.treeWin, TRUE);
+		// Poll so resize events can be handled while waiting for a key.
+		timeout(100);
+		keypad(stdscr, TRUE);
 		while (true) {
-			int key = wgetch(objects.treeWin);
+			int key = wgetch(stdscr);
 			if (takeResizeEvent(key)) {
 				redrawCurrentTree(&conf, &objects, &myCounters);
-				nodelay(objects.treeWin, FALSE);
-				keypad(objects.treeWin, TRUE);
 				continue;
 			}
-			finish(&conf, &myCounters);
-			break;
+			if (key != ERR) {
+				finish(&conf, &myCounters);
+				break;
+			}
 		}
 	}
 
