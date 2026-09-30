@@ -1003,7 +1003,11 @@ void redrawCurrentTree(struct config *conf, struct ncursesObjects *objects,
 		srand(conf->seed);
 		init(conf, objects, 1);
 		result = growTree(conf, objects, myCounters, replayUntil);
-		replayUntil = myCounters->growthSteps;
+		// A second resize can interrupt replay before it reaches the saved
+		// progress. Keep replaying to that checkpoint rather than treating the
+		// partial reconstruction as the tree's new growth state.
+		if (result == growthResize && myCounters->growthSteps > replayUntil)
+			replayUntil = myCounters->growthSteps;
 	}
 }
 

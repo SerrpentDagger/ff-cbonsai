@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an interactive redraw uses the terminal's new dimensions."""
+"""Verify resize redraws preserve geometry in static and live modes."""
 
 import fcntl
 import os
@@ -29,20 +29,17 @@ def read_until(fd, expected, timeout):
     return expected in output
 
 
-def main():
-    binary = os.path.abspath(sys.argv[1])
+def run_resize_case(binary, options, sizes):
     child, terminal = pty.fork()
     if child == 0:
         os.environ["TERM"] = "xterm-256color"
-        os.execv(binary, [binary, "--seed", "1"])
+        os.execv(binary, [binary, *options, "--seed", "1"])
 
     try:
         set_size(terminal, 24, 80)
         time.sleep(0.3)
-        for rows, columns in ((40, 100), (32, 70), (45, 120), (24, 80)):
+        for rows, columns in sizes:
             set_size(terminal, rows, columns)
-            # The base should remain centered on the last four rows after each
-            # SIGWINCH, including after shrinking and growing repeatedly.
             base_row = rows - 3
             base_column = columns // 2 - 15 + 1
             position = bytes([27]) + f"[{base_row};{base_column}H".encode()
@@ -52,13 +49,20 @@ def main():
                 )
         os.write(terminal, b"q")
         os.waitpid(child, 0)
-        print("ok: redraw uses resized terminal dimensions")
     finally:
         try:
             os.kill(child, signal.SIGKILL)
         except ProcessLookupError:
             pass
         os.close(terminal)
+
+
+def main():
+    binary = os.path.abspath(sys.argv[1])
+    sizes = ((40, 100), (32, 70), (45, 120), (24, 80))
+    run_resize_case(binary, [], sizes)
+    run_resize_case(binary, ["--live", "--time", "0.01"], sizes)
+    print("ok: static and live redraws use resized terminal dimensions")
 
 
 if __name__ == "__main__":
