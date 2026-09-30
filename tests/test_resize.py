@@ -39,11 +39,17 @@ def main():
     try:
         set_size(terminal, 24, 80)
         time.sleep(0.3)
-        set_size(terminal, 40, 100)
-
-        # The base's top-left corner should move from row 21 to row 37.
-        if not read_until(terminal, bytes([27]) + b"[37;36H", 3):
-            raise AssertionError("redraw did not place the base at the new terminal height")
+        for rows, columns in ((40, 100), (32, 70), (45, 120), (24, 80)):
+            set_size(terminal, rows, columns)
+            # The base should remain centered on the last four rows after each
+            # SIGWINCH, including after shrinking and growing repeatedly.
+            base_row = rows - 3
+            base_column = columns // 2 - 15 + 1
+            position = bytes([27]) + f"[{base_row};{base_column}H".encode()
+            if not read_until(terminal, position, 3):
+                raise AssertionError(
+                    f"redraw did not reposition the base at {rows}x{columns}"
+                )
         os.write(terminal, b"q")
         os.waitpid(child, 0)
         print("ok: redraw uses resized terminal dimensions")

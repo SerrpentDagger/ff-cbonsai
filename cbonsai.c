@@ -896,6 +896,7 @@ void init(struct config *conf, struct ncursesObjects *objects, int resizing) {
 		} else {
 			resizeterm(0, 0);
 		}
+		clearok(curscr, TRUE);
 		erase();
 	} else {
 		savetty();	// save terminal settings
