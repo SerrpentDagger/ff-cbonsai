@@ -44,10 +44,13 @@ _cbonsai()
     '--verbose'
     '-h'
     '--help'
+    '-V'
+    '--version'
+    '--config'
   )
 
   case "$prev" in
-    -[WC]|--save|--load)
+    -[WC]|--save|--load|--config)
       COMPREPLY=($(compgen -f -- "$cur"))
       return
       ;;

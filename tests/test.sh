@@ -5,6 +5,10 @@ set -eu
 
 binary=${1:-./cbonsai}
 failures=0
+test_config_home=$(mktemp -d)
+XDG_CONFIG_HOME=$test_config_home
+export XDG_CONFIG_HOME
+trap 'rm -rf "$test_config_home"' EXIT HUP INT TERM
 
 fail() {
 	printf '%s\n' "not ok: $1" >&2
@@ -63,7 +67,8 @@ run_in_pty() {
 
 if command -v script >/dev/null 2>&1; then
 	pty_output=$(mktemp)
-	trap 'rm -f "$pty_output"' EXIT HUP INT TERM
+	config_file=$(mktemp)
+	trap 'rm -rf "$test_config_home"; rm -f "$config_file" "$pty_output"' EXIT HUP INT TERM
 	if run_in_pty "$binary -p --seed 1 -g 20,20" "$pty_output"; then
 		pass 'renders with -g ROW,COL'
 	else
@@ -111,7 +116,7 @@ if command -v script >/dev/null 2>&1; then
 	fi
 
 	input=$(mktemp)
-	trap 'rm -f "$input" "$pty_output"' EXIT HUP INT TERM
+	trap 'rm -rf "$test_config_home"; rm -f "$input" "$config_file" "$pty_output"' EXIT HUP INT TERM
 	printf '%s\n' 'text from stdin' > "$input"
 	if run_in_pty "$binary -p --seed 1 -g 20,20 -T 0,0 < '$input'" "$pty_output"; then
 		pass 'renders stdin text with -T ROW,COL'
@@ -124,6 +129,50 @@ if command -v script >/dev/null 2>&1; then
 		fi
 	fi
 
+	cat > "$config_file" <<'EOF'
+colors: [22, 94, 28, 130]
+base: 0
+life: 1
+print: true
+message: from config
+EOF
+	if run_in_pty "$binary --config '$config_file' -m cli-override" "$pty_output"; then
+		rendered=$(awk 'BEGIN { esc = sprintf("%c", 27) } {
+			gsub(esc "\\[[0-9;?]*[ -/]*[@-~]", "")
+			gsub(esc "\\([0-9A-Za-z]", "")
+			gsub("\\r", "")
+			print
+		}' "$pty_output")
+		case $rendered in
+			*"| cli-override |"*) pass 'loads YAML config and applies CLI overrides' ;;
+			*) fail 'loads YAML config and applies CLI overrides' ;;
+		esac
+	else
+		fail 'loads YAML config'
+	fi
+
+	mkdir -p "$XDG_CONFIG_HOME/cbonsai"
+	cp "$config_file" "$XDG_CONFIG_HOME/cbonsai/config.yml"
+	if run_in_pty "$binary -m default-config" "$pty_output"; then
+		rendered=$(awk 'BEGIN { esc = sprintf("%c", 27) } {
+			gsub(esc "\\[[0-9;?]*[ -/]*[@-~]", "")
+			gsub(esc "\\([0-9A-Za-z]", "")
+			gsub("\\r", "")
+			print
+		}' "$pty_output")
+		case $rendered in
+			*"| default-config |"*) pass 'loads default YAML config path' ;;
+			*) fail 'loads default YAML config path' ;;
+		esac
+	else
+		fail 'loads default YAML config path'
+	fi
+	rm -rf "$XDG_CONFIG_HOME/cbonsai"
+
+	printf '%s\n' 'unknown-key: value' > "$config_file"
+	assert_rejects 'rejects unknown YAML config keys' --config "$config_file" --help
+	printf '%s\n' 'colors: [22,' > "$config_file"
+	assert_rejects 'rejects malformed YAML config' --config "$config_file" --help
 	if command -v python3 >/dev/null 2>&1; then
 		if python3 tests/test_resize.py "$binary"; then
 			:

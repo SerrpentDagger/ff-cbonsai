@@ -14,12 +14,14 @@
 #include <getopt.h>
 #include <time.h>
 #include <string.h>
+#include <strings.h>
 #include <wchar.h>
 #include <wctype.h>
 #include <ctype.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <termios.h>
+#include <yaml.h>
 
 #ifndef CBONSAI_VERSION
 #define CBONSAI_VERSION "unknown"
@@ -140,6 +142,7 @@ void quit(struct config *conf, struct ncursesObjects *objects, int returnCode) {
 	delObjects(objects);
 	free(conf->saveFile);
 	free(conf->loadFile);
+	free(conf->message);
 	free(conf->text);
 	exit(returnCode);
 }
@@ -224,6 +227,7 @@ void printHelp(void) {
 	        "  -v, --verbose          increase output verbosity\n"
 	        "  -h, --help             show help\n"
 	        "  -V, --version          show version\n"
+	        "      --config=FILE      load options from a YAML configuration file\n"
     );
 }
 
@@ -1165,6 +1169,252 @@ char *slurp_stdin(void) {
 	}
 }
 
+struct configArguments {
+	char **values;
+	size_t count;
+	size_t capacity;
+};
+
+int appendConfigArgument(struct configArguments *arguments, const char *value) {
+	if (arguments->count == arguments->capacity) {
+		size_t capacity = arguments->capacity ? arguments->capacity * 2 : 16;
+		char **values = realloc(arguments->values, capacity * sizeof(*values));
+		if (!values) return 0;
+		arguments->values = values;
+		arguments->capacity = capacity;
+	}
+	arguments->values[arguments->count] = strdup(value);
+	if (!arguments->values[arguments->count]) return 0;
+	arguments->count++;
+	return 1;
+}
+
+void freeConfigArguments(struct configArguments *arguments) {
+	for (size_t i = 0; i < arguments->count; i++) free(arguments->values[i]);
+	free(arguments->values);
+	arguments->values = NULL;
+	arguments->count = 0;
+	arguments->capacity = 0;
+}
+
+char *yamlScalarString(const yaml_node_t *node) {
+	if (!node || node->type != YAML_SCALAR_NODE ||
+			memchr(node->data.scalar.value, '\0', node->data.scalar.length))
+		return NULL;
+	char *value = malloc(node->data.scalar.length + 1);
+	if (!value) return NULL;
+	memcpy(value, node->data.scalar.value, node->data.scalar.length);
+	value[node->data.scalar.length] = '\0';
+	return value;
+}
+
+const struct option *findConfigOption(const struct option *options, const char *name) {
+	for (const struct option *option = options; option->name; option++)
+		if (strcmp(option->name, name) == 0) return option;
+	return NULL;
+}
+
+char *yamlValueString(yaml_document_t *document, yaml_node_t *node) {
+	if (node->type == YAML_SCALAR_NODE) return yamlScalarString(node);
+	if (node->type != YAML_SEQUENCE_NODE) return NULL;
+
+	size_t length = 1;
+	for (yaml_node_item_t *item = node->data.sequence.items.start;
+			item < node->data.sequence.items.top; item++) {
+		yaml_node_t *value = yaml_document_get_node(document, *item);
+		if (!value || value->type != YAML_SCALAR_NODE ||
+				memchr(value->data.scalar.value, '\0', value->data.scalar.length))
+			return NULL;
+		if (value->data.scalar.length > SIZE_MAX - length - 1) return NULL;
+		length += value->data.scalar.length + 1;
+	}
+
+	char *result = malloc(length);
+	if (!result) return NULL;
+	char *next = result;
+	for (yaml_node_item_t *item = node->data.sequence.items.start;
+			item < node->data.sequence.items.top; item++) {
+		yaml_node_t *value = yaml_document_get_node(document, *item);
+		if (next != result) *next++ = ',';
+		memcpy(next, value->data.scalar.value, value->data.scalar.length);
+		next += value->data.scalar.length;
+	}
+	*next = '\0';
+	return result;
+}
+
+int parseYamlConfig(const char *path, const struct option *options,
+		struct configArguments *arguments) {
+	FILE *file = fopen(path, "rb");
+	if (!file) {
+		fprintf(stderr, "error: could not open config file '%s': %s\n", path, strerror(errno));
+		return 0;
+	}
+
+	yaml_parser_t parser;
+	yaml_document_t document;
+	int parserReady = yaml_parser_initialize(&parser);
+	int documentReady = 0;
+	int valid = 1;
+	if (!parserReady) {
+		fprintf(stderr, "error: could not initialize YAML parser\n");
+		fclose(file);
+		return 0;
+	}
+	yaml_parser_set_input_file(&parser, file);
+	if (!yaml_parser_load(&parser, &document)) {
+		fprintf(stderr, "error: config file '%s':%zu:%zu: %s\n", path,
+				parser.problem_mark.line + 1, parser.problem_mark.column + 1,
+				parser.problem ? parser.problem : "invalid YAML");
+		valid = 0;
+		goto done;
+	}
+	documentReady = 1;
+	yaml_node_t *root = yaml_document_get_root_node(&document);
+	if (!root) goto check_trailing_document;
+	if (root->type != YAML_MAPPING_NODE) {
+		fprintf(stderr, "error: config file '%s' must contain a YAML mapping\n", path);
+		valid = 0;
+		goto done;
+	}
+
+	for (yaml_node_pair_t *pair = root->data.mapping.pairs.start;
+			pair < root->data.mapping.pairs.top; pair++) {
+		yaml_node_t *keyNode = yaml_document_get_node(&document, pair->key);
+		yaml_node_t *valueNode = yaml_document_get_node(&document, pair->value);
+		char *key = yamlScalarString(keyNode);
+		if (!key || !valueNode) {
+			free(key);
+			fprintf(stderr, "error: config file '%s' has a non-string key\n", path);
+			valid = 0;
+			break;
+		}
+
+		const struct option *option = findConfigOption(options, key);
+		if (!option || option->val == 'f' || option->val == 'h' || option->val == 'V') {
+			fprintf(stderr, "error: unknown or unsupported config key '%s'\n", key);
+			free(key);
+			valid = 0;
+			break;
+		}
+
+		char optionName[128];
+		if (snprintf(optionName, sizeof(optionName), "--%s", key) >= (int) sizeof(optionName)) {
+			fprintf(stderr, "error: config key is too long\n");
+			free(key);
+			valid = 0;
+			break;
+		}
+
+		if (option->has_arg == no_argument) {
+			char *value = yamlScalarString(valueNode);
+			int enabled = value && (strcasecmp(value, "true") == 0 ||
+					strcasecmp(value, "yes") == 0 || strcasecmp(value, "on") == 0);
+			int disabled = value && (strcasecmp(value, "false") == 0 ||
+					strcasecmp(value, "no") == 0 || strcasecmp(value, "off") == 0);
+			if (!enabled && !disabled) {
+				fprintf(stderr, "error: config key '%s' must be a boolean\n", key);
+				free(value);
+				free(key);
+				valid = 0;
+				break;
+			}
+			if (enabled && !appendConfigArgument(arguments, optionName)) {
+				free(value);
+				free(key);
+				valid = 0;
+				break;
+			}
+			free(value);
+		} else {
+			char *value = yamlValueString(&document, valueNode);
+			if (!value || !appendConfigArgument(arguments, optionName) ||
+					!appendConfigArgument(arguments, value)) {
+				fprintf(stderr, "error: config key '%s' must have a scalar or scalar sequence value\n", key);
+				free(value);
+				free(key);
+				valid = 0;
+				break;
+			}
+			free(value);
+		}
+		free(key);
+	}
+
+check_trailing_document:
+	if (valid) {
+		yaml_document_t trailingDocument;
+		if (!yaml_parser_load(&parser, &trailingDocument)) {
+			fprintf(stderr, "error: config file '%s':%zu:%zu: %s\n", path,
+					parser.problem_mark.line + 1, parser.problem_mark.column + 1,
+					parser.problem ? parser.problem : "invalid YAML");
+			valid = 0;
+		} else {
+			if (yaml_document_get_root_node(&trailingDocument)) {
+				fprintf(stderr, "error: config file '%s' must contain only one YAML document\n", path);
+				valid = 0;
+			}
+			yaml_document_delete(&trailingDocument);
+		}
+	}
+
+done:
+	if (documentReady) yaml_document_delete(&document);
+	yaml_parser_delete(&parser);
+	fclose(file);
+	return valid;
+}
+
+char *defaultConfigPath(void) {
+	const char *configHome = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+	const char *base = configHome && *configHome ? configHome : home;
+	if (!base || !*base) return NULL;
+
+	const char *suffix = configHome && *configHome ? "/cbonsai/config.yml" : "/.config/cbonsai/config.yml";
+	size_t length = strlen(base) + strlen(suffix) + 1;
+	char *path = malloc(length);
+	if (path) snprintf(path, length, "%s%s", base, suffix);
+	return path;
+}
+
+int findExplicitConfigPath(int argc, char **argv, const struct option *options,
+		const char **path) {
+	char **scanArgv = malloc(((size_t) argc + 1) * sizeof(*scanArgv));
+	if (!scanArgv) return 0;
+	memcpy(scanArgv, argv, (size_t) argc * sizeof(*scanArgv));
+	scanArgv[argc] = NULL;
+
+	int configOptionIndex = -1;
+	for (int i = 0; options[i].name; i++)
+		if (options[i].val == 'f') configOptionIndex = i;
+
+	int valid = 1;
+	opterr = 0;
+	optind = 1;
+	int option;
+	while ((option = getopt_long(argc, scanArgv,
+			":lt:iw:Sm:T:b:g:c:k:M:L:ps:C:W:vVh", options, NULL)) != -1) {
+		if (option == 'f') {
+			if (*path) {
+				fprintf(stderr, "error: --config may only be specified once\n");
+				valid = 0;
+				break;
+			}
+			*path = optarg;
+		} else if (option == ':' && configOptionIndex >= 0 &&
+				optind > 1 && strcmp(scanArgv[optind - 1], "--config") == 0) {
+			fprintf(stderr, "error: --config requires a file path\n");
+			valid = 0;
+			break;
+		}
+	}
+	optind = 1;
+	opterr = 1;
+	free(scanArgv);
+	return valid;
+}
+
 int main(int argc, char* argv[]) {
 	setlocale(LC_ALL, "");
 	signal(SIGWINCH, markResize);
@@ -1214,15 +1464,17 @@ int main(int argc, char* argv[]) {
 		{"geometry", required_argument, NULL, 'g'},
 		{"leaf", required_argument, NULL, 'c'},
 		{"colors", required_argument, NULL, 'k'},
+		{"color", required_argument, NULL, 'k'},
 		{"multiplier", required_argument, NULL, 'M'},
 		{"life", required_argument, NULL, 'L'},
-		{"print", required_argument, NULL, 'p'},
+		{"print", no_argument, NULL, 'p'},
 		{"seed", required_argument, NULL, 's'},
 		{"save", required_argument, NULL, 'W'},
 		{"load", required_argument, NULL, 'C'},
 		{"verbose", no_argument, NULL, 'v'},
 		{"help", no_argument, NULL, 'h'},
 		{"version", no_argument, NULL, 'V'},
+		{"config", required_argument, NULL, 'f'},
 		{0, 0, 0, 0}
 	};
 
@@ -1231,10 +1483,49 @@ int main(int argc, char* argv[]) {
 	char leavesInput[128] = "&";
 	char colorsInput[128] = "2,3,10,11";
 
-	// parse arguments
+	const char *configPath = NULL;
+	if (!findExplicitConfigPath(argc, argv, long_options, &configPath))
+		quit(&conf, &objects, 1);
+	int explicitConfig = configPath != NULL;
+	char *defaultPath = explicitConfig ? NULL : defaultConfigPath();
+	if (!explicitConfig) configPath = defaultPath;
+
+	int shouldLoadConfig = explicitConfig;
+	if (configPath && !explicitConfig) {
+		errno = 0;
+		if (access(configPath, F_OK) == 0 || errno != ENOENT)
+			shouldLoadConfig = 1;
+	}
+
+	struct configArguments configArguments = {0};
+	if (shouldLoadConfig && !parseYamlConfig(configPath, long_options, &configArguments)) {
+		free(defaultPath);
+		freeConfigArguments(&configArguments);
+		quit(&conf, &objects, 1);
+	}
+	free(defaultPath);
+
+	if (configArguments.count > (size_t) (INT_MAX - argc)) {
+		freeConfigArguments(&configArguments);
+		quit(&conf, &objects, 1);
+	}
+	int parseArgc = argc + (int) configArguments.count;
+	char **parseArgv = malloc(((size_t) parseArgc + 1) * sizeof(*parseArgv));
+	if (!parseArgv) {
+		freeConfigArguments(&configArguments);
+		quit(&conf, &objects, 1);
+	}
+	parseArgv[0] = argv[0];
+	for (size_t i = 0; i < configArguments.count; i++)
+		parseArgv[i + 1] = configArguments.values[i];
+	for (int i = 1; i < argc; i++)
+		parseArgv[configArguments.count + (size_t) i] = argv[i];
+	parseArgv[parseArgc] = NULL;
+
+	// Parse config options first, then let explicit command-line options override them.
 	int option_index = 0;
 	int c;
-	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:ps:C:W:vVh", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(parseArgc, parseArgv, ":lt:iw:Sm:T:b:g:c:k:M:L:ps:C:W:vVh", long_options, &option_index)) != -1) {
 		switch (c) {
 		case 'l':
 			conf.live = 1;
@@ -1274,7 +1565,9 @@ int main(int argc, char* argv[]) {
 			conf.screensaver = 1;
 			break;
 		case 'm':
-			conf.message = optarg;
+			free(conf.message);
+			conf.message = strdup(optarg);
+			if (!conf.message) quit(&conf, &objects, 1);
 			break;
 		case 'T':
 			if (!parse_rowcol(optarg, &conf.textOriginY, &conf.textOriginX)) {
@@ -1417,8 +1710,14 @@ int main(int argc, char* argv[]) {
 		case 'V':
 			printf("cbonsai %s\n", CBONSAI_VERSION);
 			return 0;
+
+		case 'f':
+			// The selected config file was already loaded before parsing options.
+			break;
 		}
 	}
+	free(parseArgv);
+	freeConfigArguments(&configArguments);
 
 	// delimit leaves on "," and add each token to the leaves[] list
 	char *token = strtok(leavesInput, ",");

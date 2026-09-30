@@ -43,16 +43,15 @@ sudo port install cbonsai
 
 ### Manual
 
-You'll need to have a working `ncursesw`/`ncurses` library.
+You'll need a working `ncursesw`/`ncurses` library and `libyaml`.
 
-* Debian: `sudo apt install libncursesw5-dev`
-* Fedora: `sudo dnf install ncursesw5-devel`
-* MacOS: Follow the [Manual](#manual) installation, but if you install `ncurses` via homebrew, you may see this:
+* Debian: `sudo apt install libncursesw5-dev libyaml-dev`
+* Fedora: `sudo dnf install ncursesw5-devel libyaml-devel`
+* MacOS: Install dependencies with `brew install ncurses libyaml`. If you use Homebrew's ncurses, pkg-config may need this path:
     ```
-    For pkg-config to find ncurses you may need to set:
     set -gx PKG_CONFIG_PATH "/usr/local/opt/ncurses/lib/pkgconfig"
     ```
-    * You may need to follow these instructions before running `make install`. If you are having trouble installing on MacOS, try reading [this issue](https://gitlab.com/jallbrit/cbonsai/-/issues/10).
+    You may need to set this before running `make install`. If you have trouble installing on MacOS, see [this issue](https://gitlab.com/jallbrit/cbonsai/-/issues/10).
 
 After dependencies are met, you can install:
 
@@ -104,7 +103,30 @@ Options:
   -v, --verbose          Increase output verbosity
   -h, --help             Show help
   -V, --version          Show version
+      --config=FILE      Load options from a YAML configuration file
 ```
+
+## Configuration
+
+cbonsai loads `$XDG_CONFIG_HOME/cbonsai/config.yml` at startup, or
+`~/.config/cbonsai/config.yml` when `XDG_CONFIG_HOME` is unset. Command-line
+options override values from the configuration file. Use `--config FILE` to
+load a different file.
+
+Configuration is a YAML mapping whose keys are option names. Scalar options
+use scalar values; options such as `colors`, `leaf`, `geometry`, and
+`text-origin` accept YAML sequences:
+
+```yaml
+colors: [22, 94, 28, 130]
+base: 1
+life: 32
+live: false
+print: true
+```
+
+Boolean options accept `true` or `false`. Values are validated using the same
+rules as their command-line options.
 
 ## Tips
 
