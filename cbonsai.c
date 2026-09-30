@@ -21,6 +21,10 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 
+#ifndef CBONSAI_VERSION
+#define CBONSAI_VERSION "unknown"
+#endif
+
 #define COLOR_WOOD_BRIGHT COLOR_PAIR(4)
 #define COLOR_WOOD_DARK COLOR_PAIR(2)
 #define COLOR_LEAF_BRIGHT COLOR_PAIR(3)
@@ -219,6 +223,7 @@ void printHelp(void) {
 	        "  -C, --load=FILE        load progress from file [default: $XDG_CACHE_HOME/cbonsai]\n"
 	        "  -v, --verbose          increase output verbosity\n"
 	        "  -h, --help             show help\n"
+	        "  -V, --version          show version\n"
     );
 }
 
@@ -1202,6 +1207,7 @@ int main(int argc, char* argv[]) {
 		{"load", required_argument, NULL, 'C'},
 		{"verbose", no_argument, NULL, 'v'},
 		{"help", no_argument, NULL, 'h'},
+		{"version", no_argument, NULL, 'V'},
 		{0, 0, 0, 0}
 	};
 
@@ -1213,7 +1219,7 @@ int main(int argc, char* argv[]) {
 	// parse arguments
 	int option_index = 0;
 	int c;
-	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:ps:C:W:vh", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:ps:C:W:vVh", long_options, &option_index)) != -1) {
 		switch (c) {
 		case 'l':
 			conf.live = 1;
@@ -1392,6 +1398,10 @@ int main(int argc, char* argv[]) {
 			printHelp();
 			return 0;
 			break;
+
+		case 'V':
+			printf("cbonsai %s\n", CBONSAI_VERSION);
+			return 0;
 		}
 	}
 

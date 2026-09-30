@@ -103,6 +103,7 @@ Options:
   -C, --load=FILE        Load progress from file [default: $XDG_CACHE_HOME/cbonsai]
   -v, --verbose          Increase output verbosity
   -h, --help             Show help
+  -V, --version          Show version
 ```
 
 ## Tips

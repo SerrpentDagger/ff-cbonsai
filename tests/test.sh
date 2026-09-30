@@ -37,6 +37,10 @@ assert_rejects() {
 
 help=$($binary --help)
 assert_contains 'help documents -T' "$help" '-T, --text-origin=ROW,COL'
+assert_contains 'help documents version option' "$help" '-V, --version'
+version=$($binary --version)
+assert_contains 'version prints program name' "$version" 'cbonsai '
+assert_contains 'short version option works' "$($binary -V)" 'cbonsai '
 assert_contains 'help documents -g' "$help" '-g, --geometry=ROW,COL'
 
 assert_rejects 'rejects malformed geometry' -g invalid
