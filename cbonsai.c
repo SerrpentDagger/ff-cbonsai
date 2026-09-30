@@ -270,14 +270,19 @@ void drawWins(const struct config *conf, struct ncursesObjects *objects) {
 	// clean up old objects
 	delObjects(objects);
 	// create windows
-	objects->baseWin = newwin(conf->baseHeight, conf->baseWidth, conf->baseOriginY, conf->baseOriginX);
+	objects->baseWin = NULL;
+	objects->basePanel = NULL;
+	if (conf->baseWidth > 0 && conf->baseHeight > 0) {
+		objects->baseWin = newwin(conf->baseHeight, conf->baseWidth,
+				conf->baseOriginY, conf->baseOriginX);
+		if (objects->baseWin) {
+			objects->basePanel = new_panel(objects->baseWin);
+			drawBase(objects->baseWin, conf->baseType);
+		}
+	}
+
 	objects->treeWin = newwin(conf->baseOriginY, getmaxx(stdscr), 0, 0);
-
-	// create tree and base panels
-	objects->basePanel = new_panel(objects->baseWin);
 	objects->treePanel = new_panel(objects->treeWin);
-
-	drawBase(objects->baseWin, conf->baseType);
 }
 
 // roll (randomize) a given die
@@ -884,6 +889,12 @@ void setBaseGeometry(struct config *conf) {
 
 	getmaxyx(stdscr, rows, cols);
 	if (conf->automaticBasePosition) {
+		// A base wider or taller than the terminal cannot be placed in a
+		// curses window. Hide it until the terminal is large enough again.
+		if (conf->baseWidth > cols || conf->baseHeight > rows) {
+			conf->baseWidth = 0;
+			conf->baseHeight = 0;
+		}
 		conf->baseOriginY = rows - conf->baseHeight;
 		conf->baseOriginX = (cols / 2) - (conf->baseWidth / 2);
 	}
@@ -1484,7 +1495,8 @@ int main(int argc, char* argv[]) {
 		finish(&conf, &myCounters);
 
 		// overlay all windows onto stdscr
-		overlay(objects.baseWin, stdscr);
+		if (objects.baseWin)
+			overlay(objects.baseWin, stdscr);
 		overlay(objects.treeWin, stdscr);
 		if (objects.messageBorderWin)
 			overwrite(objects.messageBorderWin, stdscr);
