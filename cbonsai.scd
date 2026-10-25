@@ -75,18 +75,6 @@ cbonsai is a beautifully random bonsai tree generator.
 *-V*, *--version*
 	show version
 
-*--config*=_FILE_
-	load options from a YAML configuration file
-
-# CONFIGURATION
-
-cbonsai loads $XDG_CONFIG_HOME/cbonsai/config.yml, or
-~/.config/cbonsai/config.yml when XDG_CONFIG_HOME is unset. Command-line
-options override configuration values. Use --config to select another file.
-The file contains a YAML mapping with option names as keys. Options such as
-colors, leaf, geometry, and text-origin accept YAML sequences; boolean options
-accept true or false.
-
 # AUTHORS
 
 Maintained by John Allbritten <me@johnallbritten.com>, who is assisted by other
